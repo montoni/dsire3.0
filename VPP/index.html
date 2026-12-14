@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VPP Policy Actions</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<script>
+// Stand-in for Claude's dashboard framework. It loads the three JSON files,
+// keeps the filter settings, and redraws every data-draw element when something changes.
+window.dash = (function () {
+  const files = { vpp_actions: 'data/vpp_actions.json', highlights: 'data/vpp_highlights.json', us_states: 'data/us_states.json' };
+  const defaults = { period: '2026', tracks: ['Regulatory', 'Legislative', 'Other'], cats: [], utils: [], state: '', q: '' };
+  let params = JSON.parse(JSON.stringify(defaults));
+  let loadStatus = 'loading';
+  const loaded = {}, calcs = {}, draws = {}, listeners = [], mounted = new Map();
+  let cache = {};
+
+  function data(id) {
+    if (id in files) return loaded[id] ? { status: 'ok', data: loaded[id] } : { status: loadStatus, data: [] };
+    const c = calcs[id];
+    if (!c) return { status: 'missing', data: [] };
+    if (cache[id]) return cache[id];
+    const inputs = c.inputs.map(data);
+    const bad = inputs.find((i) => i.status !== 'ok');
+    const out = bad ? { status: bad.status, data: null } : { status: 'ok', data: c.fn(...inputs.map((i) => i.data)) };
+    if (!bad) cache[id] = out;
+    return out;
+  }
+  function runDraw(name) {
+    const d = draws[name];
+    if (!d) return;
+    document.querySelectorAll(`[data-draw="${name}"]`).forEach((el) => {
+      if (typeof d === 'function') { d(el); return; }
+      if (!mounted.has(el)) { el.replaceChildren(); mounted.set(el, d.mount(el)); }
+      d.update(el, mounted.get(el));
+    });
+  }
+  function render() {
+    cache = {};
+    listeners.forEach((f) => f());
+    Object.keys(draws).forEach(runDraw);
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    render();
+    Promise.all(Object.entries(files).map(([id, url]) => fetch(url)
+      .then((r) => { if (!r.ok) throw new Error(url); return r.json(); })
+      .then((j) => { loaded[id] = j.rows; })))
+      .then(() => { loadStatus = 'ok'; render(); })
+      .catch((e) => { loadStatus = 'error'; console.error('Could not load', e); render(); });
+  });
+
+  return {
+    colors: ['#257de0'],
+    data,
+    calc(id, spec) { calcs[id] = spec; },
+    onData(fn) { listeners.push(fn); },
+    draw(name, spec) { if (spec === undefined) { cache = {}; runDraw(name); } else draws[name] = spec; },
+    params() { return params; },
+    setParams(p) { Object.assign(params, p); render(); },
+    resetParams() { params = JSON.parse(JSON.stringify(defaults)); render(); },
+  };
+})();
+</script>
+<style>
+:root {
+  --color-fg: #191919; --color-fg-muted: #666666; --color-bg: #efefef; --color-panel: #ffffff;
+  --color-border-line: #e2e2e2; --color-bad: #dc3c3d;
+  --font-anthropic-serif: Georgia, "Times New Roman", serif;
+  --cds-font-size-caption: 13px; --cds-font-size-body: 15px; --cds-font-size-heading: 18px; --cds-font-size-title: 30px;
+  --cds-font-weight-medium: 600;
+  --cds-gap-xs: 4px; --cds-gap-sm: 8px; --cds-gap-md: 12px; --cds-gap-lg: 20px; --cds-gap-xl: 32px;
+  --cds-pad-sm: 8px; --cds-pad-lg: 20px; --cds-radius: 8px;
+  --cds-surface-popover: #ffffff; --cds-border: #d6d6d6; --cds-shadow-popover: 0 4px 16px rgba(0,0,0,.12);
+  --cds-text-secondary: #666666;
+}
+body { margin: 0; padding: 24px; background: var(--color-bg); color: var(--color-fg);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: var(--cds-font-size-body); }
+.vpp { max-width: 1200px; margin: 0 auto; }
+.vpp .mapbox svg path.st { stroke: #ffffff; }
+.vpp { display: flex; flex-direction: column; gap: var(--cds-gap-lg); font-variant-numeric: tabular-nums; }
+.vpp h1 { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); margin: 0; }
+.vpp h2 { font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); margin: 0; }
+.vpp .muted { color: var(--color-fg-muted); }
+.vpp .small { font-size: var(--cds-font-size-caption); }
+.vpp .takeaway { margin: var(--cds-gap-xs) 0 0; max-width: 72ch; }
+.vpp .card { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); min-width: 0; }
+.vpp .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--cds-gap-sm); margin-bottom: var(--cds-gap-md); }
+.vpp .card-head p { margin: 2px 0 0; }
+
+/* filter bar */
+.vpp .filters { display: flex; flex-wrap: wrap; gap: var(--cds-gap-md) var(--cds-gap-lg); align-items: flex-end; }
+.vpp .fgroup { display: flex; flex-direction: column; gap: 4px; }
+.vpp .flabel { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.vpp .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); overflow: hidden; }
+.vpp .seg button, .vpp .chip, .vpp .ddbtn, .vpp .linkbtn {
+  font: inherit; font-size: var(--cds-font-size-caption); color: var(--color-fg); background: var(--color-bg);
+  border: 0; padding: 6px 10px; cursor: pointer; }
+.vpp .seg button + button { border-left: 1px solid var(--color-border-line); }
+.vpp .seg button[aria-pressed="true"] { background: var(--color-fg); color: var(--color-bg); }
+.vpp .chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.vpp .chip { border: 1px solid var(--color-border-line); border-radius: 999px; display: inline-flex; align-items: center; gap: 6px; }
+.vpp .chip .sw { width: 10px; height: 10px; border-radius: 2px; border: 1.5px solid var(--color-fg-muted); }
+.vpp .chip[aria-pressed="true"] .sw { background: var(--color-fg); border-color: var(--color-fg); }
+.vpp .chip[aria-pressed="false"] { color: var(--color-fg-muted); }
+.vpp details.dd { position: relative; }
+.vpp details.dd > summary { list-style: none; border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: 6px 10px; cursor: pointer; font-size: var(--cds-font-size-caption); background: var(--color-bg); white-space: nowrap; }
+.vpp details.dd > summary::-webkit-details-marker { display: none; }
+.vpp details.dd > summary::after { content: " ▾"; color: var(--color-fg-muted); }
+.vpp .ddpanel { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; width: min(320px, 80vw); max-height: 340px; overflow: auto;
+  background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: var(--cds-radius); padding: var(--cds-pad-sm); }
+.vpp .ddpanel input[type="search"] { width: 100%; box-sizing: border-box; margin-bottom: 6px; }
+.vpp .opt { display: flex; gap: 8px; align-items: flex-start; padding: 4px 2px; font-size: var(--cds-font-size-caption); cursor: pointer; }
+.vpp .opt .n { margin-left: auto; color: var(--color-fg-muted); }
+.vpp .optgroup { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); margin: 8px 2px 2px; text-transform: uppercase; letter-spacing: .04em; }
+.vpp .ddactions { display: flex; justify-content: space-between; border-top: 1px solid var(--color-border-line); margin-top: 6px; padding-top: 6px; }
+.vpp .linkbtn { background: none; padding: 2px 0; text-decoration: underline; color: var(--color-fg-muted); }
+.vpp input[type="search"] { font: inherit; font-size: var(--cds-font-size-caption); padding: 6px 10px; border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); background: var(--color-bg); color: var(--color-fg); min-width: 0; }
+.vpp .active { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 1.6em; }
+.vpp .pill { font-size: var(--cds-font-size-caption); border-radius: 999px; padding: 2px 4px 2px 10px; background: var(--color-bg); border: 1px solid var(--color-border-line); display: inline-flex; align-items: center; gap: 4px; }
+.vpp .pill button { font: inherit; border: 0; background: none; cursor: pointer; color: var(--color-fg-muted); padding: 0 4px; }
+
+/* tiles */
+.vpp .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--cds-gap-md); }
+.vpp .tile .v { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); line-height: 1.1; margin-top: 4px; }
+
+/* map + categories */
+.vpp .grid2 { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: var(--cds-gap-lg); }
+@container (max-width: 820px) { .vpp .grid2 { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 900px) { .vpp .grid2 { grid-template-columns: minmax(0, 1fr); } }
+.vpp .mapbox { position: relative; min-height: 260px; }
+.vpp .mapbox svg { display: block; width: 100%; height: auto; }
+.vpp .mapbox path.st { stroke: var(--color-bg); stroke-width: 0.8; cursor: pointer; }
+.vpp .mapbox path.st:focus { outline: none; }
+.vpp .mapbox .st.sel, .vpp .mapbox .st:focus-visible { stroke: var(--color-fg); stroke-width: 2.2; }
+.vpp .mapbox .inset { stroke: var(--color-bg); cursor: pointer; }
+.vpp .mapbox .inset.sel { stroke: var(--color-fg); stroke-width: 2.2; }
+.vpp .mapbox text { font-size: 11px; fill: var(--cds-text-secondary); }
+.vpp .tip { position: absolute; pointer-events: none; z-index: 4; min-width: 170px; max-width: 260px;
+  background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover);
+  border-radius: var(--cds-radius); padding: 8px 10px; font-size: var(--cds-font-size-caption); }
+.vpp .tip b { font-size: var(--cds-font-size-body); }
+.vpp .tip .row { display: flex; justify-content: space-between; gap: 12px; }
+.vpp .tip ul { margin: 6px 0 0; padding-left: 16px; color: var(--color-fg-muted); }
+.vpp .legend { display: flex; align-items: center; gap: 8px; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); margin-top: var(--cds-gap-sm); flex-wrap: wrap; }
+.vpp .legend .ramp { width: 140px; height: 10px; border-radius: 2px; }
+.vpp .legend .zero { width: 14px; height: 10px; border-radius: 2px; background: var(--color-bg); border: 1px solid var(--color-border-line); }
+.vpp .leaders { margin: var(--cds-gap-sm) 0 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.vpp .leaders button { font: inherit; border: 0; background: none; color: var(--color-fg); padding: 0; cursor: pointer; text-decoration: underline dotted; }
+.vpp .bars { display: flex; flex-direction: column; gap: 6px; min-height: 200px; }
+.vpp .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; font: inherit; font-size: var(--cds-font-size-caption); text-align: left;
+  background: none; border: 0; padding: 4px 6px; border-radius: var(--cds-radius); cursor: pointer; color: var(--color-fg); }
+.vpp .bar:hover { background: var(--color-bg); }
+.vpp .bar .track { grid-column: 1 / -1; height: 8px; background: var(--color-bg); border-radius: 0 4px 4px 0; overflow: hidden; }
+.vpp .bar .fill { height: 100%; border-radius: 0 4px 4px 0; }
+.vpp .bar[aria-pressed="true"] { outline: 1.5px solid var(--color-fg); }
+.vpp .bar.dim { opacity: .45; }
+.vpp .famhead { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); margin: 6px 6px 0; }
+
+/* highlights */
+.vpp ol.hl { margin: 0; padding-left: 20px; columns: 2 280px; column-gap: var(--cds-gap-xl); }
+.vpp ol.hl li { margin-bottom: 4px; break-inside: avoid; }
+
+/* table */
+.vpp .tablewrap { overflow-x: auto; }
+.vpp table { width: 100%; border-collapse: collapse; font-size: var(--cds-font-size-caption); min-width: 760px; }
+.vpp th { text-align: left; font-weight: var(--cds-font-weight-medium); color: var(--color-fg-muted); border-bottom: 1px solid var(--color-border-line); padding: 6px 8px; white-space: nowrap; cursor: pointer; user-select: none; }
+.vpp th[aria-sort="ascending"]::after { content: " ↑"; }
+.vpp th[aria-sort="descending"]::after { content: " ↓"; }
+.vpp td { border-bottom: 1px solid var(--color-border-line); padding: 8px; vertical-align: top; }
+.vpp td.desc { min-width: 260px; max-width: 460px; }
+.vpp td.desc details summary { cursor: pointer; color: var(--color-fg-muted); }
+.vpp td.desc p { margin: 4px 0 0; white-space: pre-line; }
+.vpp td a { color: inherit; }
+.vpp .tag { display: inline-block; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--color-border-line); white-space: nowrap; }
+.vpp .tablefoot { display: flex; justify-content: space-between; align-items: center; gap: var(--cds-gap-sm); margin-top: var(--cds-gap-sm); flex-wrap: wrap; }
+.vpp .btn { font: inherit; font-size: var(--cds-font-size-caption); border: 1px solid var(--color-border-line); background: var(--color-bg); color: var(--color-fg); border-radius: var(--cds-radius); padding: 6px 12px; cursor: pointer; }
+.vpp .notes summary { cursor: pointer; }
+.vpp .notes ul { margin: var(--cds-gap-sm) 0 0; padding-left: 20px; }
+.vpp .notes li { margin-bottom: 6px; }
+.vpp .err { color: var(--color-bad); }
+</style>
+
+<div class="vpp">
+  <header id="top">
+    <h1>Virtual power plant policy actions</h1>
+    <p class="takeaway" id="takeaway"><span data-draw="period-label">—</span>: <b data-draw="t-actions" data-source="summary" data-field="actions" data-row="0">—</b> actions across <b data-draw="t-states" data-source="summary" data-field="states" data-row="0">—</b> states and territories. Most active: <b data-draw="t-top" data-source="summary" data-field="top_state" data-row="0">—</b> (<b data-draw="t-topn" data-source="summary" data-field="top_n" data-row="0">—</b> actions).</p>
+    <p class="takeaway" id="takeaway-empty" hidden>No actions match these filters. Clear a filter to see more.</p>
+  </header>
+
+  <section class="filters" id="filters" aria-label="Filters">
+    <div class="fgroup">
+      <span class="flabel">Period</span>
+      <div class="seg" role="group" aria-label="Period">
+        <button type="button" data-period="2025" aria-pressed="false">2025</button>
+        <button type="button" data-period="2026" aria-pressed="true">2026 (year to date)</button>
+        <button type="button" data-period="Q1" aria-pressed="false">Q1 2026</button>
+        <button type="button" data-period="Q2" aria-pressed="false">Q2 2026</button>
+        <button type="button" data-period="Q3" aria-pressed="false">Q3 2026 (latest)</button>
+      </div>
+    </div>
+    <div class="fgroup">
+      <span class="flabel">Map layers</span>
+      <div class="chips" role="group" aria-label="Action track">
+        <button type="button" class="chip" data-track="Regulatory" aria-pressed="true"><span class="sw"></span>Regulatory</button>
+        <button type="button" class="chip" data-track="Legislative" aria-pressed="true"><span class="sw"></span>Legislative</button>
+        <button type="button" class="chip" data-track="Other" aria-pressed="true"><span class="sw"></span>Executive &amp; other</button>
+      </div>
+    </div>
+    <div class="fgroup">
+      <span class="flabel">Category</span>
+      <details class="dd" id="cat-dd">
+        <summary>Categories</summary>
+        <div class="ddpanel">
+          <div data-draw="cat-options" data-source="vpp_actions"></div>
+          <div class="ddactions"><button type="button" class="linkbtn" data-clear="cats">Clear categories</button></div>
+        </div>
+      </details>
+    </div>
+    <div class="fgroup">
+      <span class="flabel">Utility</span>
+      <details class="dd" id="util-dd">
+        <summary>Utilities</summary>
+        <div class="ddpanel">
+          <input type="search" id="util-search" placeholder="Find a utility" aria-label="Find a utility">
+          <div data-draw="util-options" data-source="vpp_actions"></div>
+          <div class="ddactions"><button type="button" class="linkbtn" data-clear="utils">Clear utilities</button></div>
+        </div>
+      </details>
+    </div>
+    <div class="fgroup">
+      <span class="flabel">Search</span>
+      <input type="search" id="q" placeholder="Docket, bill, keyword" aria-label="Search actions">
+    </div>
+    <div class="fgroup">
+      <button type="button" class="btn" id="reset">Reset filters</button>
+    </div>
+  </section>
+  <div class="active" data-draw="active-filters" aria-live="polite"></div>
+
+  <section class="tiles" id="kpis">
+    <div class="card tile" id="kpi-actions" data-embeddable><div class="muted small">Actions</div><div class="v" data-draw="k-actions" data-source="summary" data-field="actions" data-row="0">—</div><div class="muted small">counted once per category</div></div>
+    <div class="card tile" id="kpi-filings" data-embeddable><div class="muted small">Dockets, bills &amp; orders</div><div class="v" data-draw="k-filings" data-source="summary" data-field="filings" data-row="0">—</div><div class="muted small">distinct proceedings</div></div>
+    <div class="card tile" id="kpi-states" data-embeddable><div class="muted small">States &amp; territories</div><div class="v" data-draw="k-states" data-source="summary" data-field="states" data-row="0">—</div><div class="muted small">with at least one action</div></div>
+    <div class="card tile" id="kpi-split" data-embeddable><div class="muted small">Regulatory / legislative / other</div><div class="v"><span data-draw="k-reg" data-source="summary" data-field="regulatory" data-row="0">—</span> / <span data-draw="k-leg" data-source="summary" data-field="legislative" data-row="0">—</span> / <span data-draw="k-oth" data-source="summary" data-field="other" data-row="0">—</span></div><div class="muted small">actions by track</div></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card" id="map-card" data-embeddable>
+      <div class="card-head">
+        <div><h2>Actions by state</h2><p class="muted small">Hover for detail; click a state to filter the database below.</p></div>
+      </div>
+      <div class="mapbox" data-draw="map" data-source="by_state us_states"></div>
+      <p class="leaders">Most active: <span data-draw="leaders" data-source="by_state">—</span></p>
+    </div>
+    <div class="card" id="category-card" data-embeddable>
+      <div class="card-head">
+        <div><h2>Actions by category</h2><p class="muted small">Click a category to filter the map and database.</p></div>
+      </div>
+      <div class="bars" data-draw="cat-bars" data-source="by_category"></div>
+    </div>
+  </section>
+
+  <section class="card" id="highlights" data-embeddable hidden>
+    <div class="card-head"><div><h2>Highlights flagged for <span data-draw="hl-period">—</span></h2><p class="muted small">From the tracking team's notes; not filtered by the controls above.</p></div></div>
+    <ol class="hl" data-draw="hl-list" data-source="highlights vpp_actions"></ol>
+  </section>
+
+  <section class="card" id="database" data-embeddable>
+    <div class="card-head">
+      <div><h2>Action database</h2><p class="muted small">One row per action and category. Click a column header to sort.</p></div>
+    </div>
+    <div class="tablewrap">
+      <table data-source="filtered" data-row-key="key">
+        <thead><tr>
+          <th data-field="state" data-sort="state">State</th>
+          <th data-field="utility" data-sort="utility">Utility</th>
+          <th data-field="category" data-sort="category">Category</th>
+          <th data-field="track" data-sort="track">Track</th>
+          <th data-field="status" data-sort="status">Status</th>
+          <th data-field="source" data-sort="source">Source</th>
+          <th data-field="description">Description</th>
+        </tr></thead>
+        <tbody data-draw="rows"></tbody>
+      </table>
+    </div>
+    <div class="tablefoot">
+      <span class="muted small" data-draw="table-count">—</span>
+      <span><button type="button" class="btn" id="more" hidden>Show all rows</button><button type="button" class="btn" id="fewer" hidden>Show fewer rows</button></span>
+    </div>
+  </section>
+
+  <details class="notes card" id="notes">
+    <summary>How to read this dashboard</summary>
+    <ul class="small">
+      <li>An action is one docket, bill or order in one category. A filing tagged with two categories (for example a utility DR and storage program in the same docket) counts as two actions, as in the 2025 tracker. The "Dockets, bills &amp; orders" tile counts each filing once.</li>
+      <li>Quarter views show every item listed on that quarter's tab of the 2026 tracker, so an ongoing proceeding appears in each quarter it was tracked. "2026 (year to date)" is the 2026 Total tab plus anything that appears only on a quarter tab.</li>
+      <li>Categories were standardized across years: "Utility Storage Program" (2026) and "Utility Storage or Multi-Technology Program" (2025) are shown as Utility Storage / Multi-Tech Program, and "Procurement" or "Planning" as Planning &amp; Procurement. "Uncategorized" means the 2026 sheet has no category yet.</li>
+      <li>Utilities for 2025 were tagged from the filer named at the start of each description. 2026 rows carry a utility only when the same docket was tracked in 2025 or the sheet names the utility; other 2026 regulatory rows read "Utility not yet tagged".</li>
+      <li>Source links come from the 2025 workbook. 2026 items that were not in the 2025 tracker have no link yet, and 2026 descriptions are pending; where a docket was tracked in 2025, its 2025 summary is available under the row.</li>
+      <li>Legislative status codes were read as: E Enacted, I Introduced, D Dead, V Vetoed, P1 passed one chamber, P2 passed both chambers.</li>
+      <li>DC and Puerto Rico are shown as squares beside the map.</li>
+    </ul>
+  </details>
+</div>
+
+<script>
+// ---------- filters (dash params; no query uses them, so changes redraw at once) ----------
+window.VPP = {
+  periods: { '2025': 'All of 2025', '2026': '2026 to date', Q1: 'Q1 2026', Q2: 'Q2 2026', Q3: 'Q3 2026' },
+  tracks: ['Regulatory', 'Legislative', 'Other'],
+  catOrder: ['Utility DR Program', 'Utility Storage / Multi-Tech Program', 'Utility Managed Charging Program',
+    'State DR Program', 'State Storage / Multi-Tech Program', 'State Managed Charging Program',
+    'State Rules', 'Utility Rules', 'State Target', 'Utility Target', 'Wholesale Market Participation',
+    'Investigation', 'Planning & Procurement', 'Uncategorized'],
+  famOrder: ['Utility programs', 'State programs', 'Rules & targets', 'Wholesale markets', 'Investigation & planning', 'Uncategorized'],
+  p() {
+    const p = dash.params() || {};
+    return { period: p.period || '2026', tracks: Array.isArray(p.tracks) ? p.tracks : VPP.tracks,
+      cats: Array.isArray(p.cats) ? p.cats : [], utils: Array.isArray(p.utils) ? p.utils : [],
+      state: p.state || '', q: p.q || '' };
+  },
+  toggle(list, v) { return list.includes(v) ? list.filter((x) => x !== v) : [...list, v]; },
+  enc(s) { return String(s).replace(/[%&=]/g, (c) => encodeURIComponent(c)); },
+  safeUrl(u) { return typeof u === 'string' && /^https?:\/\//i.test(u) ? u : ''; },
+};
+
+dash.calc('filtered', {
+  title: 'Actions matching the filters',
+  description: 'The action rows for the chosen period, tracks, categories, utilities, state and search text.',
+  inputs: ['vpp_actions'],
+  fn: (actions) => {
+    const p = dash.params() || {};
+    const period = p.period || '2026';
+    const tracks = Array.isArray(p.tracks) ? p.tracks : ['Regulatory', 'Legislative', 'Other'];
+    const cats = Array.isArray(p.cats) ? p.cats : [];
+    const utils = Array.isArray(p.utils) ? p.utils : [];
+    const q = String(p.q || '').trim().toLowerCase();
+    return actions.filter((r) => {
+      const periods = String(r.periods).split(' ');
+      if (!periods.includes(period)) return false;
+      if (!tracks.includes(r.track)) return false;
+      if (cats.length && !cats.includes(r.category)) return false;
+      if (utils.length && !String(r.utility).split('; ').some((u) => utils.includes(u))) return false;
+      if (p.state && r.state !== p.state) return false;
+      if (q && ![r.state, r.utility, r.category, r.source, r.status, r.description, r.description_note, r.highlight]
+        .join(' ').toLowerCase().includes(q)) return false;
+      return true;
+    }).map((r) => ({ key: r.action_id + '|' + r.category, ...r }));
+  },
+});
+
+dash.calc('summary', {
+  title: 'Headline counts',
+  description: 'Actions, distinct filings, states and the split by track, for the rows matching the filters.',
+  inputs: ['filtered'],
+  fn: (filtered) => {
+    const byState = d3.rollups(filtered, (v) => v.length, (r) => r.state).sort((a, b) => b[1] - a[1] || d3.ascending(a[0], b[0]));
+    return [{
+      actions: filtered.length,
+      filings: new Set(filtered.map((r) => r.action_id)).size,
+      states: byState.length,
+      regulatory: filtered.filter((r) => r.track === 'Regulatory').length,
+      legislative: filtered.filter((r) => r.track === 'Legislative').length,
+      other: filtered.filter((r) => r.track === 'Other').length,
+      top_state: byState.filter((d) => d[1] === (byState[0] || [])[1]).map((d) => d[0]).join(', ').replace(/, ([^,]*)$/, ' and $1'),
+      top_n: byState.length ? byState[0][1] : 0,
+    }];
+  },
+});
+
+dash.calc('by_state', {
+  title: 'Actions by state',
+  description: 'Matching actions counted per state, split by track.',
+  inputs: ['filtered'],
+  fn: (filtered) => d3.rollups(filtered, (v) => ({
+    actions: v.length,
+    regulatory: v.filter((r) => r.track === 'Regulatory').length,
+    legislative: v.filter((r) => r.track === 'Legislative').length,
+    other: v.filter((r) => r.track === 'Other').length,
+  }), (r) => r.state).map(([state, c]) => ({ state, ...c })).sort((a, b) => b.actions - a.actions || d3.ascending(a.state, b.state)),
+});
+
+dash.calc('by_category', {
+  title: 'Actions by category',
+  description: 'Actions per category under every filter except the category filter, so other categories stay visible.',
+  inputs: ['vpp_actions'],
+  fn: (actions) => {
+    const p = dash.params() || {};
+    const period = p.period || '2026';
+    const tracks = Array.isArray(p.tracks) ? p.tracks : ['Regulatory', 'Legislative', 'Other'];
+    const utils = Array.isArray(p.utils) ? p.utils : [];
+    const q = String(p.q || '').trim().toLowerCase();
+    const rows = actions.filter((r) => String(r.periods).split(' ').includes(period) && tracks.includes(r.track)
+      && (!utils.length || String(r.utility).split('; ').some((u) => utils.includes(u)))
+      && (!p.state || r.state === p.state)
+      && (!q || [r.state, r.utility, r.category, r.source, r.status, r.description, r.description_note, r.highlight].join(' ').toLowerCase().includes(q)));
+    return d3.rollups(rows, (v) => v.length, (r) => r.category, (r) => r.family)
+      .flatMap(([category, fams]) => fams.map(([family, n]) => ({ category, family, actions: n })));
+  },
+});
+
+// ---------- static controls: listen, and set aria/hidden only ----------
+(function wireControls() {
+  document.querySelectorAll('.vpp [data-period]').forEach((b) => b.addEventListener('click', () => dash.setParams({ period: b.dataset.period })));
+  document.querySelectorAll('.vpp [data-track]').forEach((b) => b.addEventListener('click', () => {
+    const next = VPP.toggle(VPP.p().tracks, b.dataset.track);
+    dash.setParams({ tracks: next.length ? VPP.tracks.filter((t) => next.includes(t)) : VPP.tracks });
+  }));
+  document.querySelectorAll('.vpp [data-clear]').forEach((b) => b.addEventListener('click', () => dash.setParams({ [b.dataset.clear]: [] })));
+  document.querySelectorAll('.vpp #reset').forEach((b) => b.addEventListener('click', () => {
+    document.querySelectorAll('.vpp #q, .vpp #util-search').forEach((i) => { i.value = ''; });
+    document.querySelectorAll('.vpp .opt[data-util]').forEach((o) => { o.hidden = false; });
+    dash.resetParams();
+  }));
+  let t;
+  document.querySelectorAll('.vpp #q').forEach((i) => i.addEventListener('input', () => {
+    clearTimeout(t); t = setTimeout(() => dash.setParams({ q: i.value.trim() || '' }), 220);
+  }));
+  document.querySelectorAll('.vpp #util-search').forEach((i) => i.addEventListener('input', () => {
+    const s = i.value.trim().toLowerCase();
+    document.querySelectorAll('.vpp .opt[data-util]').forEach((o) => { o.hidden = !!s && !o.dataset.util.toLowerCase().includes(s); });
+  }));
+  // close dropdowns on outside click
+  document.addEventListener('click', (e) => {
+    document.querySelectorAll('.vpp details.dd[open]').forEach((d) => { if (!d.contains(e.target)) d.open = false; });
+  });
+})();
+
+dash.onData(() => {
+  const p = VPP.p();
+  document.querySelectorAll('.vpp [data-period]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.period === p.period)));
+  document.querySelectorAll('.vpp [data-track]').forEach((b) => b.setAttribute('aria-pressed', String(p.tracks.includes(b.dataset.track))));
+  const s = dash.data('summary');
+  const empty = s.status === 'ok' && s.data[0] && s.data[0].actions === 0;
+  document.querySelectorAll('.vpp #takeaway').forEach((el) => { el.hidden = empty; });
+  document.querySelectorAll('.vpp #takeaway-empty').forEach((el) => { el.hidden = !empty; });
+  document.querySelectorAll('.vpp #highlights').forEach((el) => { el.hidden = p.period === 'Q1'; });
+  document.querySelectorAll('.vpp #q').forEach((i) => { if (document.activeElement !== i && !p.q) i.value = ''; });
+});
+
+// ---------- small text drawings ----------
+function summaryField(field, fmt) {
+  return (el) => {
+    const s = dash.data('summary');
+    el.classList.remove('dash-skeleton');
+    if (s.status !== 'ok' || !s.data[0]) { el.textContent = '—'; return; }
+    const v = s.data[0][field];
+    el.textContent = fmt ? fmt(v) : (typeof v === 'number' ? d3.format(',')(v) : String(v || '—'));
+  };
+}
+dash.draw('period-label', (el) => { el.textContent = VPP.periods[VPP.p().period] || '—'; });
+dash.draw('hl-period', (el) => { const p = VPP.p().period; el.textContent = p === '2026' ? 'Q3 2026 (latest quarter)' : (VPP.periods[p] || '—'); });
+[['t-actions', 'actions'], ['t-states', 'states'], ['t-top', 'top_state'], ['t-topn', 'top_n'],
+ ['k-actions', 'actions'], ['k-filings', 'filings'], ['k-states', 'states'],
+ ['k-reg', 'regulatory'], ['k-leg', 'legislative'], ['k-oth', 'other']].forEach(([n, f]) => dash.draw(n, summaryField(f)));
+
+dash.draw('active-filters', (el) => {
+  const p = VPP.p();
+  const pills = [];
+  if (p.state) pills.push(['State: ' + p.state, { state: '' }]);
+  p.cats.forEach((c) => pills.push([c, { cats: p.cats.filter((x) => x !== c) }]));
+  p.utils.forEach((u) => pills.push([u, { utils: p.utils.filter((x) => x !== u) }]));
+  if (p.q) pills.push(['Search: “' + p.q + '”', { q: '' }]);
+  el.replaceChildren(...pills.map(([label, patch]) => {
+    const s = document.createElement('span'); s.className = 'pill';
+    const t = document.createElement('span'); t.textContent = label;
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = '×'; b.setAttribute('aria-label', 'Remove filter ' + label);
+    b.onclick = () => { if ('q' in patch) document.querySelectorAll('.vpp #q').forEach((i) => { i.value = ''; }); dash.setParams(patch); };
+    s.append(t, b); return s;
+  }));
+});
+
+// ---------- dropdown option lists ----------
+dash.draw('cat-options', (el) => {
+  const a = dash.data('vpp_actions');
+  if (a.status !== 'ok') { el.textContent = '—'; return; }
+  const p = VPP.p();
+  const present = new Set(a.data.map((r) => r.category));
+  const famOf = Object.fromEntries(a.data.map((r) => [r.category, r.family]));
+  const nodes = [];
+  VPP.famOrder.forEach((fam) => {
+    const cats = VPP.catOrder.filter((c) => present.has(c) && famOf[c] === fam);
+    if (!cats.length) return;
+    const h = document.createElement('div'); h.className = 'optgroup'; h.textContent = fam; nodes.push(h);
+    cats.forEach((c) => {
+      const lab = document.createElement('label'); lab.className = 'opt';
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = p.cats.includes(c);
+      cb.onchange = () => dash.setParams({ cats: VPP.toggle(VPP.p().cats, c) });
+      const t = document.createElement('span'); t.textContent = c;
+      lab.append(cb, t); nodes.push(lab);
+    });
+  });
+  el.replaceChildren(...nodes);
+});
+
+dash.draw('util-options', (el) => {
+  const a = dash.data('vpp_actions');
+  if (a.status !== 'ok') { el.textContent = '—'; return; }
+  const p = VPP.p();
+  const counts = new Map();
+  a.data.filter((r) => String(r.periods).split(' ').includes(p.period))
+    .forEach((r) => String(r.utility).split('; ').forEach((u) => counts.set(u, (counts.get(u) || 0) + 1)));
+  const tail = ['Statewide / not utility-specific', 'Utility not yet tagged'];
+  const all = Array.from(new Set(a.data.flatMap((r) => String(r.utility).split('; '))));
+  const named = all.filter((u) => !tail.includes(u)).sort(d3.ascending);
+  const s = (document.querySelector('.vpp #util-search') || {}).value || '';
+  const mk = (u) => {
+    const lab = document.createElement('label'); lab.className = 'opt'; lab.dataset.util = u;
+    lab.hidden = !!s && !u.toLowerCase().includes(s.toLowerCase());
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = p.utils.includes(u);
+    cb.onchange = () => dash.setParams({ utils: VPP.toggle(VPP.p().utils, u) });
+    const t = document.createElement('span'); t.textContent = u;
+    const n = document.createElement('span'); n.className = 'n'; n.textContent = String(counts.get(u) || 0);
+    lab.append(cb, t, n); return lab;
+  };
+  const h1 = document.createElement('div'); h1.className = 'optgroup'; h1.textContent = 'Named utilities';
+  const h2 = document.createElement('div'); h2.className = 'optgroup'; h2.textContent = 'Other';
+  el.replaceChildren(h1, ...named.map(mk), h2, ...tail.filter((u) => all.includes(u)).map(mk));
+});
+
+// ---------- map ----------
+dash.draw('map', {
+  mount(el) {
+    const tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true;
+    const svg = d3.create('svg').attr('viewBox', '0 0 975 640').attr('role', 'img');
+    el.replaceChildren(svg.node(), tip);
+    const legend = document.createElement('div'); legend.className = 'legend';
+    el.append(legend);
+    return { svg, tip, legend };
+  },
+  update(el, { svg, tip, legend }) {
+    const geo = dash.data('us_states');
+    const bs = dash.data('by_state');
+    if (geo.status !== 'ok' || bs.status !== 'ok') { svg.selectAll('*').remove(); legend.textContent = geo.status === 'error' || bs.status === 'error' ? 'The map data did not load.' : '—'; return; }
+    const p = VPP.p();
+    const counts = new Map(bs.data.map((r) => [r.state, r]));
+    const max = d3.max(bs.data, (r) => r.actions) || 1;
+    const color = d3.scaleSequential(d3.interpolateLab('#b6d5f8', '#0e3d7e')).domain([1, Math.max(2, max)]);
+    const fill = (name) => { const c = counts.get(name); return c && c.actions ? color(c.actions) : null; };
+    const filtered = dash.data('filtered');
+    const topCats = (name) => filtered.status === 'ok'
+      ? d3.rollups(filtered.data.filter((r) => r.state === name), (v) => v.length, (r) => r.category).sort((a, b) => b[1] - a[1]).slice(0, 4) : [];
+    svg.attr('aria-label', `Map of US states shaded by number of VPP actions, ${VPP.periods[p.period]}. ${bs.data.length} states and territories have at least one action; the most is ${max}.`);
+
+    const showTip = (event, name) => {
+      const c = counts.get(name) || { actions: 0, regulatory: 0, legislative: 0, other: 0 };
+      const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+      const row = (label, field) => {
+        const r = mk('div', 'row'); const v = mk('span', null, String(c[field]));
+        v.dataset.source = 'by_state'; v.dataset.field = field; v.dataset.where = 'state=' + VPP.enc(name);
+        r.append(mk('span', null, label), v); return r;
+      };
+      const head = mk('div', 'row'); const total = mk('b', null, String(c.actions));
+      total.dataset.source = 'by_state'; total.dataset.field = 'actions'; total.dataset.where = 'state=' + VPP.enc(name);
+      head.append(mk('b', null, name), total);
+      const kids = [head, row('Regulatory', 'regulatory'), row('Legislative', 'legislative'), row('Executive & other', 'other')];
+      const tc = topCats(name);
+      if (tc.length) { const ul = mk('ul'); tc.forEach(([cat, n]) => ul.append(mk('li', null, `${cat} (${n})`))); kids.push(ul); }
+      if (!c.actions) kids.push(mk('div', 'muted', 'No matching actions'));
+      tip.replaceChildren(...kids); tip.hidden = false;
+      const box = el.getBoundingClientRect();
+      const x = event.clientX - box.left, y = event.clientY - box.top;
+      const w = tip.offsetWidth, h = tip.offsetHeight;
+      tip.style.left = Math.max(0, Math.min(box.width - w, x + 14)) + 'px';
+      tip.style.top = Math.max(0, y - h - 12 < 0 ? y + 16 : y - h - 12) + 'px';
+    };
+    const pick = (name) => dash.setParams({ state: VPP.p().state === name ? '' : name });
+
+    const shapes = geo.data.map((r) => ({ name: r.state === 'District of Columbia' ? 'District of Columbia' : r.state, d: r.d }))
+      .filter((r) => r.name !== 'District of Columbia');
+    svg.selectAll('path.st').data(shapes, (d) => d.name).join('path')
+      .attr('class', (d) => 'st' + (p.state === d.name ? ' sel' : ''))
+      .attr('d', (d) => d.d)
+      .attr('tabindex', 0)
+      .attr('aria-label', (d) => `${d.name}: ${(counts.get(d.name) || { actions: 0 }).actions} actions`)
+      .style('fill', (d) => fill(d.name) || 'var(--color-bg)')
+      .on('pointermove', (e, d) => showTip(e, d.name))
+      .on('pointerleave', () => { tip.hidden = true; })
+      .on('focus', (e, d) => { const b = e.target.getBoundingClientRect(); showTip({ clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }, d.name); })
+      .on('blur', () => { tip.hidden = true; })
+      .on('keydown', (e, d) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(d.name); } })
+      .on('click', (e, d) => pick(d.name));
+    svg.selectAll('path.st').filter((d) => p.state === d.name).raise();
+
+    const insets = [{ name: 'District of Columbia', label: 'DC', x: 905, y: 262 }, { name: 'Puerto Rico', label: 'PR', x: 905, y: 560 }];
+    const g = svg.selectAll('g.insets').data([0]).join('g').attr('class', 'insets');
+    const ig = g.selectAll('g.ins').data(insets, (d) => d.name).join((enter) => {
+      const e = enter.append('g').attr('class', 'ins');
+      e.append('rect').attr('class', 'inset').attr('width', 22).attr('height', 22).attr('rx', 3).attr('tabindex', 0);
+      e.append('text').attr('dy', '0.35em');
+      return e;
+    });
+    ig.select('rect').attr('x', (d) => d.x).attr('y', (d) => d.y)
+      .attr('class', (d) => 'inset' + (p.state === d.name ? ' sel' : ''))
+      .attr('aria-label', (d) => `${d.name}: ${(counts.get(d.name) || { actions: 0 }).actions} actions`)
+      .style('fill', (d) => fill(d.name) || 'var(--color-bg)')
+      .style('stroke', (d) => (p.state === d.name ? null : 'var(--color-border-line)'))
+      .on('pointermove', (e, d) => showTip(e, d.name)).on('pointerleave', () => { tip.hidden = true; })
+      .on('keydown', (e, d) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(d.name); } })
+      .on('click', (e, d) => pick(d.name));
+    ig.select('text').attr('x', (d) => d.x + 28).attr('y', (d) => d.y + 11).text((d) => d.label);
+
+    // legend
+    const zero = document.createElement('span'); zero.className = 'zero';
+    const ramp = document.createElement('span'); ramp.className = 'ramp';
+    ramp.style.background = `linear-gradient(to right, ${d3.range(0, 1.0001, 0.1).map((t) => color(1 + t * (Math.max(2, max) - 1))).join(',')})`;
+    const t0 = document.createElement('span'); t0.textContent = 'None';
+    const t1 = document.createElement('span'); t1.textContent = '1';
+    const t2 = document.createElement('span'); t2.textContent = String(max) + ' actions';
+    legend.replaceChildren(zero, t0, t1, ramp, t2);
+  },
+});
+
+dash.draw('leaders', (el) => {
+  const bs = dash.data('by_state');
+  if (bs.status !== 'ok') { el.textContent = '—'; return; }
+  if (!bs.data.length) { el.textContent = 'none'; return; }
+  const nodes = [];
+  bs.data.slice(0, 6).forEach((r, i) => {
+    if (i) nodes.push(document.createTextNode(' · '));
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = r.state;
+    b.onclick = () => dash.setParams({ state: VPP.p().state === r.state ? '' : r.state });
+    const n = document.createElement('span'); n.textContent = String(r.actions);
+    n.dataset.source = 'by_state'; n.dataset.field = 'actions'; n.dataset.where = 'state=' + VPP.enc(r.state);
+    nodes.push(b, document.createTextNode(' '), n);
+  });
+  el.replaceChildren(...nodes);
+});
+
+// ---------- category bars ----------
+dash.draw('cat-bars', (el) => {
+  const bc = dash.data('by_category');
+  if (bc.status !== 'ok') { el.textContent = bc.status === 'error' ? 'Categories did not load.' : '—'; return; }
+  const p = VPP.p();
+  const rows = bc.data.slice().sort((a, b) => VPP.famOrder.indexOf(a.family) - VPP.famOrder.indexOf(b.family) || b.actions - a.actions);
+  const max = d3.max(rows, (r) => r.actions) || 1;
+  const nodes = [];
+  let fam = null;
+  rows.forEach((r) => {
+    if (r.family !== fam) { fam = r.family; const h = document.createElement('div'); h.className = 'famhead'; h.textContent = fam; nodes.push(h); }
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'bar' + (p.cats.length && !p.cats.includes(r.category) ? ' dim' : '');
+    b.setAttribute('aria-pressed', String(p.cats.includes(r.category)));
+    const name = document.createElement('span'); name.textContent = r.category;
+    const v = document.createElement('span'); v.textContent = String(r.actions);
+    v.dataset.source = 'by_category'; v.dataset.field = 'actions'; v.dataset.where = 'category=' + VPP.enc(r.category);
+    const track = document.createElement('span'); track.className = 'track';
+    const f = document.createElement('span'); f.className = 'fill';
+    f.style.width = (100 * r.actions / max) + '%'; f.style.background = dash.colors[0]; f.style.display = 'block';
+    track.append(f);
+    b.append(name, v, track);
+    b.onclick = () => dash.setParams({ cats: VPP.toggle(VPP.p().cats, r.category) });
+    nodes.push(b);
+  });
+  if (!rows.length) { const m = document.createElement('p'); m.className = 'muted small'; m.textContent = 'No actions match these filters.'; nodes.push(m); }
+  el.replaceChildren(...nodes);
+});
+
+// ---------- highlights ----------
+dash.draw('hl-list', (el) => {
+  const p = VPP.p();
+  if (p.period === '2025') {
+    const a = dash.data('vpp_actions');
+    if (a.status !== 'ok') { el.replaceChildren(); return; }
+    const seen = new Set();
+    const items = a.data.filter((r) => r.year === 2025 || r.year === '2025').filter((r) => r.highlight && !seen.has(r.action_id) && seen.add(r.action_id));
+    el.replaceChildren(...items.map((r) => { const li = document.createElement('li'); li.textContent = `${r.state}, ${r.source}: ${r.highlight}`; return li; }));
+    return;
+  }
+  const h = dash.data('highlights');
+  if (h.status !== 'ok') { el.replaceChildren(); return; }
+  const q = p.period === '2026' ? 'Q3' : p.period;
+  el.replaceChildren(...h.data.filter((r) => r.quarter === q).sort((a, b) => a.order - b.order)
+    .map((r) => { const li = document.createElement('li'); li.textContent = r.text; return li; }));
+});
+
+// ---------- table ----------
+window.VPPTable = { sort: 'state', dir: 1, all: false, limit: 60 };
+(function wireTable() {
+  document.querySelectorAll('.vpp th[data-sort]').forEach((th) => th.addEventListener('click', () => {
+    const k = th.dataset.sort;
+    if (VPPTable.sort === k) VPPTable.dir *= -1; else { VPPTable.sort = k; VPPTable.dir = 1; }
+    document.querySelectorAll('.vpp th[data-sort]').forEach((o) => o.setAttribute('aria-sort', o.dataset.sort === VPPTable.sort ? (VPPTable.dir > 0 ? 'ascending' : 'descending') : 'none'));
+    dash.draw('rows'); dash.draw('table-count');
+  }));
+  document.querySelectorAll('.vpp th[data-sort="state"]').forEach((o) => o.setAttribute('aria-sort', 'ascending'));
+  document.querySelectorAll('.vpp #more, .vpp #fewer').forEach((b) => b.addEventListener('click', () => {
+    VPPTable.all = b.id === 'more'; dash.draw('rows'); dash.draw('table-count');
+  }));
+})();
+
+function sortedRows() {
+  const f = dash.data('filtered');
+  if (f.status !== 'ok') return null;
+  const k = VPPTable.sort, dir = VPPTable.dir;
+  return f.data.slice().sort((a, b) => dir * d3.ascending(String(a[k] || '~'), String(b[k] || '~'))
+    || d3.ascending(a.state, b.state) || d3.ascending(a.source, b.source) || d3.ascending(a.category, b.category));
+}
+
+dash.draw('rows', (el) => {
+  const rows = sortedRows();
+  if (!rows) {
+    const f = dash.data('filtered');
+    const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 7;
+    td.textContent = f.status === 'error' ? 'The action data did not load.' : '—'; if (f.status === 'error') td.className = 'err';
+    tr.append(td); el.replaceChildren(tr); return;
+  }
+  const shown = VPPTable.all ? rows : rows.slice(0, VPPTable.limit);
+  const td = (text, cls) => { const c = document.createElement('td'); if (cls) c.className = cls; if (text != null) c.textContent = text; return c; };
+  el.replaceChildren(...shown.map((r) => {
+    const tr = document.createElement('tr'); tr.dataset.key = VPP.enc(r.key);
+    const cat = td(null); const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = r.category; cat.append(tag);
+    const src = td(null);
+    const url = VPP.safeUrl(r.url);
+    if (url) { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = r.source; src.append(a); }
+    else { src.textContent = r.source; const m = document.createElement('div'); m.className = 'muted'; m.textContent = 'link pending'; src.append(m); }
+    const url2 = VPP.safeUrl(r.url2);
+    if (url2) { const a2 = document.createElement('a'); a2.href = url2; a2.target = '_blank'; a2.rel = 'noopener'; a2.textContent = 'companion'; const d = document.createElement('div'); d.append(a2); src.append(d); }
+    const desc = td(null, 'desc');
+    const text = r.description || '';
+    if (r.highlight) { const h = document.createElement('div'); const b = document.createElement('b'); b.textContent = r.highlight; h.append(b); desc.append(h); }
+    if (text) {
+      const first = text.length > 220 ? text.slice(0, 220).replace(/\s+\S*$/, '') + '…' : text;
+      const lead = document.createElement('div'); lead.textContent = first; desc.append(lead);
+      if (text.length > 220) {
+        const det = document.createElement('details'); const sm = document.createElement('summary'); sm.textContent = 'Full description';
+        const p = document.createElement('p'); p.textContent = text; det.append(sm, p); desc.append(det);
+      }
+    } else {
+      const m = document.createElement('div'); m.className = 'muted'; m.textContent = '2026 write-up pending'; desc.append(m);
+      if (r.description_note) {
+        const det = document.createElement('details'); const sm = document.createElement('summary'); sm.textContent = 'Summary from the 2025 tracker';
+        const p = document.createElement('p'); p.textContent = r.description_note; det.append(sm, p); desc.append(det);
+      }
+    }
+    tr.append(td(r.state), td(r.utility), cat, td(r.track === 'Other' ? 'Executive & other' : r.track), td(r.status || '—'), src, desc);
+    return tr;
+  }));
+  if (!shown.length) { const tr = document.createElement('tr'); tr.append(td('No actions match these filters.', 'muted')); tr.firstChild.colSpan = 7; el.replaceChildren(tr); }
+});
+
+dash.draw('table-count', (el) => {
+  const rows = sortedRows();
+  if (!rows) { el.textContent = '—'; return; }
+  const shown = VPPTable.all ? rows.length : Math.min(rows.length, VPPTable.limit);
+  el.replaceChildren(document.createTextNode(`Showing ${shown} of `), Object.assign(document.createElement('span'), { textContent: String(rows.length) }), document.createTextNode(' rows'));
+  const n = el.querySelector('span'); n.dataset.source = 'summary'; n.dataset.field = 'actions'; n.dataset.row = '0';
+  const long = rows.length > VPPTable.limit;
+  document.querySelectorAll('.vpp #more').forEach((b) => { b.hidden = !long || VPPTable.all; });
+  document.querySelectorAll('.vpp #fewer').forEach((b) => { b.hidden = !long || !VPPTable.all; });
+});
+</script>
