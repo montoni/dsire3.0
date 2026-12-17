@@ -172,7 +172,7 @@ body { margin: 0; padding: 24px; background: var(--color-bg); color: var(--color
 .vpp td.desc details summary { cursor: pointer; color: var(--color-fg-muted); }
 .vpp td.desc p { margin: 4px 0 0; white-space: pre-line; }
 .vpp td a { color: inherit; }
-.vpp .tag { display: inline-block; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--color-border-line); white-space: nowrap; }
+.vpp .tag .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
 .vpp .tablefoot { display: flex; justify-content: space-between; align-items: center; gap: var(--cds-gap-sm); margin-top: var(--cds-gap-sm); flex-wrap: wrap; }
 .vpp .btn { font: inherit; font-size: var(--cds-font-size-caption); border: 1px solid var(--color-border-line); background: var(--color-bg); color: var(--color-fg); border-radius: var(--cds-radius); padding: 6px 12px; cursor: pointer; }
 .vpp .notes summary { cursor: pointer; }
@@ -314,6 +314,28 @@ window.VPP = {
     'State Rules', 'Utility Rules', 'State Target', 'Utility Target', 'Wholesale Market Participation',
     'Investigation', 'Planning & Procurement', 'Uncategorized'],
   famOrder: ['Utility programs', 'State programs', 'Rules & targets', 'Wholesale markets', 'Investigation & planning', 'Uncategorized'],
+  catColors: {
+    // Utility programs: blues
+    'Utility DR Program': '#0f4a96',
+    'Utility Storage / Multi-Tech Program': '#257de0',
+    'Utility Managed Charging Program': '#84b9f3',
+    // State programs: oranges
+    'State DR Program': '#b4470f',
+    'State Storage / Multi-Tech Program': '#f47230',
+    'State Managed Charging Program': '#f9a877',
+    // Rules & targets: greens
+    'State Rules': '#00620f',
+    'Utility Rules': '#008a17',
+    'State Target': '#3fb54f',
+    'Utility Target': '#8fd696',
+    // Wholesale markets: violet
+    'Wholesale Market Participation': '#6a4ce2',
+    // Investigation & planning: teals
+    'Investigation': '#007a63',
+    'Planning & Procurement': '#3cc9aa',
+    // No category yet: gray
+    'Uncategorized': '#9c9c9c',
+  },
   p() {
     const p = dash.params() || {};
     return { period: p.period || '2026', tracks: Array.isArray(p.tracks) ? p.tracks : VPP.tracks,
@@ -646,7 +668,7 @@ dash.draw('cat-bars', (el) => {
     v.dataset.source = 'by_category'; v.dataset.field = 'actions'; v.dataset.where = 'category=' + VPP.enc(r.category);
     const track = document.createElement('span'); track.className = 'track';
     const f = document.createElement('span'); f.className = 'fill';
-    f.style.width = (100 * r.actions / max) + '%'; f.style.background = dash.colors[0]; f.style.display = 'block';
+    f.style.width = (100 * r.actions / max) + '%'; f.style.background = VPP.catColors[r.category] || dash.colors[0]; f.style.display = 'block';
     track.append(f);
     b.append(name, v, track);
     b.onclick = () => dash.setParams({ cats: VPP.toggle(VPP.p().cats, r.category) });
@@ -709,7 +731,9 @@ dash.draw('rows', (el) => {
   const td = (text, cls) => { const c = document.createElement('td'); if (cls) c.className = cls; if (text != null) c.textContent = text; return c; };
   el.replaceChildren(...shown.map((r) => {
     const tr = document.createElement('tr'); tr.dataset.key = VPP.enc(r.key);
-    const cat = td(null); const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = r.category; cat.append(tag);
+    const cat = td(null); const tag = document.createElement('span'); tag.className = 'tag';
+    const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = VPP.catColors[r.category] || '#9c9c9c';
+    tag.append(dot, r.category); cat.append(tag);
     const src = td(null);
     const url = VPP.safeUrl(r.url);
     if (url) { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = r.source; src.append(a); }
